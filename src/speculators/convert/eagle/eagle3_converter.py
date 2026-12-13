@@ -123,7 +123,9 @@ class Eagle3Converter:
         verifier_config = self._create_verifier_config(base_model)
 
         if eagle_aux_hidden_state_layer_ids is None:
-            eagle_aux_hidden_state_layer_ids = self._source_aux_layer_ids(eagle_config)
+            eagle_aux_hidden_state_layer_ids = self._source_aux_layer_ids(
+                eagle_config, base_model
+            )
 
         proposal_config = GreedyTokenProposalConfig(
             proposal_type="greedy",
@@ -150,24 +152,39 @@ class Eagle3Converter:
         )
 
     @staticmethod
-    def _source_aux_layer_ids(eagle_config: dict) -> list[int] | None:
-        """Read the auxiliary hidden-state layer ids the checkpoint was trained on.
+    def _source_aux_layer_ids(eagle_config: dict, base_model: str) -> list[int] | None:
+        """Translate the aux hidden-state layer ids recorded in the checkpoint.
 
         SpecForge and ModelOpt checkpoints store them in a nested ``eagle_config``
-        block; some trainers write them at the top level. Without them the
-        converted config falls back to the default ``[2, L // 2, L - 3]`` layers,
-        so the drafter would be fed hidden states from the wrong verifier layers.
+        block. Those ids name the verifier layer whose *output* is captured,
+        while speculators (and vLLM) index the hidden-state stream, where 0 is the
+        embedding output and ``num_hidden_layers`` the final hidden state. Shift
+        by one, as SGLang does when it loads the same field, unless the ids
+        already reach the final boundary (then they are in stream indexing).
+        Without this the converted config falls back to the default
+        ``[2, L // 2, L - 3]`` layers, which differ from the trained ones for
+        checkpoints with custom layers.
         """
         nested = eagle_config.get("eagle_config")
-        for source in (eagle_config, nested if isinstance(nested, dict) else {}):
-            layer_ids = source.get("eagle_aux_hidden_state_layer_ids")
-            if layer_ids:
-                logger.info(
-                    f"Using eagle_aux_hidden_state_layer_ids from the checkpoint "
-                    f"config: {list(layer_ids)}"
-                )
-                return [int(layer_id) for layer_id in layer_ids]
-        return None
+        if not isinstance(nested, dict):
+            return None
+        layer_ids = nested.get("eagle_aux_hidden_state_layer_ids")
+        if not layer_ids:
+            return None
+        layer_ids = [int(layer_id) for layer_id in layer_ids]
+
+        verifier_config_dict, _ = PretrainedConfig.get_config_dict(base_model)
+        text_config = verifier_config_dict.get("text_config") or verifier_config_dict
+        num_layers = text_config.get("num_hidden_layers")
+        if num_layers is not None and max(layer_ids) == num_layers:
+            converted = layer_ids
+        else:
+            converted = [layer_id + 1 for layer_id in layer_ids]
+        logger.info(
+            f"Using eagle_config.eagle_aux_hidden_state_layer_ids={layer_ids} from "
+            f"the checkpoint as eagle_aux_hidden_state_layer_ids={converted}"
+        )
+        return converted
 
     def _create_transformer_config_from_eagle(
         self, eagle_config: dict, base_model: str

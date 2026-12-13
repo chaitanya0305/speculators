@@ -362,27 +362,34 @@ def tiny_verifier(tmp_path):
 
 @pytest.mark.sanity
 @pytest.mark.parametrize(
-    "extra_config",
+    ("source_ids", "expected"),
     [
-        # SpecForge / ModelOpt layout (e.g. lmsys/EAGLE3-gpt-oss-120b-bf16)
-        {
-            "draft_vocab_size": 64,
-            "eagle_config": {"eagle_aux_hidden_state_layer_ids": [1, 3, 5]},
-        },
-        {"draft_vocab_size": 64, "eagle_aux_hidden_state_layer_ids": [1, 3, 5]},
+        # SpecForge / ModelOpt ids name the layer whose output is captured
+        # (e.g. lmsys/EAGLE3-gpt-oss-120b-bf16 stores [1, 17, 33]).
+        ([1, 3, 5], [2, 4, 6]),
+        # Ids that already reach the final boundary are kept as-is.
+        ([2, 4, 8], [2, 4, 8]),
     ],
 )
-def test_convert_keeps_checkpoint_aux_layer_ids(tmp_path, tiny_verifier, extra_config):
+def test_convert_keeps_checkpoint_aux_layer_ids(
+    tmp_path, tiny_verifier, source_ids, expected
+):
     """The aux layers recorded in the source config survive conversion."""
     src = tmp_path / "eagle3"
     out = tmp_path / "converted"
-    _write_tiny_eagle3_checkpoint(src, extra_config)
+    _write_tiny_eagle3_checkpoint(
+        src,
+        {
+            "draft_vocab_size": 64,
+            "eagle_config": {"eagle_aux_hidden_state_layer_ids": source_ids},
+        },
+    )
 
     Eagle3Converter().convert(src, out, base_model=str(tiny_verifier), validate=False)
 
     config = load_checkpoint_config(out)
-    # The verifier default would be [2, 4, 5] for 8 layers.
-    assert config["eagle_aux_hidden_state_layer_ids"] == [1, 3, 5]
+    # Without the source ids the verifier default would be [2, 4, 5].
+    assert config["eagle_aux_hidden_state_layer_ids"] == expected
 
 
 @pytest.mark.sanity
