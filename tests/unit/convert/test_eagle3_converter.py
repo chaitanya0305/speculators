@@ -292,3 +292,117 @@ class TestEagle3ConverterFixes:
 
         # Verify that num_hidden_layers is correctly set to 2
         assert config["transformer_layer_config"]["num_hidden_layers"] == 2
+
+
+def _write_tiny_eagle3_checkpoint(path, extra_config, *, vocab_mapping=True):
+    """Write a tiny SpecForge-style Eagle3 checkpoint (``midlayer.*`` keys)."""
+    import json  # noqa: PLC0415
+
+    from safetensors.torch import save_file  # noqa: PLC0415
+
+    hidden, inter, vocab, draft_vocab = 32, 64, 128, 64
+    path.mkdir(parents=True)
+    config = {
+        "architectures": ["LlamaForCausalLMEagle3"],
+        "model_type": "llama",
+        "hidden_size": hidden,
+        "intermediate_size": inter,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "head_dim": 16,
+        "num_hidden_layers": 1,
+        "rms_norm_eps": 1e-5,
+        "vocab_size": vocab,
+        "torch_dtype": "float32",
+        **extra_config,
+    }
+    (path / "config.json").write_text(json.dumps(config))
+    weights = {
+        "fc.weight": torch.randn(hidden, 3 * hidden),
+        "norm.weight": torch.ones(hidden),
+        "midlayer.hidden_norm.weight": torch.ones(hidden),
+        "midlayer.input_layernorm.weight": torch.ones(hidden),
+        "midlayer.post_attention_layernorm.weight": torch.ones(hidden),
+        "midlayer.self_attn.q_proj.weight": torch.randn(32, 2 * hidden),
+        "midlayer.self_attn.k_proj.weight": torch.randn(16, 2 * hidden),
+        "midlayer.self_attn.v_proj.weight": torch.randn(16, 2 * hidden),
+        "midlayer.self_attn.o_proj.weight": torch.randn(hidden, 32),
+        "midlayer.mlp.gate_proj.weight": torch.randn(inter, hidden),
+        "midlayer.mlp.up_proj.weight": torch.randn(inter, hidden),
+        "midlayer.mlp.down_proj.weight": torch.randn(hidden, inter),
+    }
+    if vocab_mapping:
+        t2d = torch.zeros(vocab, dtype=torch.bool)
+        t2d[:draft_vocab] = True
+        weights["t2d"] = t2d
+        weights["d2t"] = torch.zeros(draft_vocab, dtype=torch.long)
+        weights["lm_head.weight"] = torch.randn(draft_vocab, hidden)
+    save_file(weights, str(path / "model.safetensors"))
+
+
+@pytest.fixture
+def tiny_verifier(tmp_path):
+    from transformers import LlamaConfig, LlamaForCausalLM  # noqa: PLC0415
+
+    path = tmp_path / "verifier"
+    LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size=128,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=8,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            head_dim=16,
+            tie_word_embeddings=False,
+        )
+    ).save_pretrained(path)
+    return path
+
+
+@pytest.mark.sanity
+@pytest.mark.parametrize(
+    "extra_config",
+    [
+        # SpecForge / ModelOpt layout (e.g. lmsys/EAGLE3-gpt-oss-120b-bf16)
+        {
+            "draft_vocab_size": 64,
+            "eagle_config": {"eagle_aux_hidden_state_layer_ids": [1, 3, 5]},
+        },
+        {"draft_vocab_size": 64, "eagle_aux_hidden_state_layer_ids": [1, 3, 5]},
+    ],
+)
+def test_convert_keeps_checkpoint_aux_layer_ids(tmp_path, tiny_verifier, extra_config):
+    """The aux layers recorded in the source config survive conversion."""
+    src = tmp_path / "eagle3"
+    out = tmp_path / "converted"
+    _write_tiny_eagle3_checkpoint(src, extra_config)
+
+    Eagle3Converter().convert(src, out, base_model=str(tiny_verifier), validate=False)
+
+    config = load_checkpoint_config(out)
+    # The verifier default would be [2, 4, 5] for 8 layers.
+    assert config["eagle_aux_hidden_state_layer_ids"] == [1, 3, 5]
+
+
+@pytest.mark.sanity
+def test_convert_explicit_aux_layer_ids_override_checkpoint(tmp_path, tiny_verifier):
+    src = tmp_path / "eagle3"
+    out = tmp_path / "converted"
+    _write_tiny_eagle3_checkpoint(
+        src,
+        {
+            "draft_vocab_size": 64,
+            "eagle_config": {"eagle_aux_hidden_state_layer_ids": [1, 3, 5]},
+        },
+    )
+
+    Eagle3Converter().convert(
+        src,
+        out,
+        base_model=str(tiny_verifier),
+        validate=False,
+        eagle_aux_hidden_state_layer_ids=[0, 2, 6],
+    )
+
+    assert load_checkpoint_config(out)["eagle_aux_hidden_state_layer_ids"] == [0, 2, 6]

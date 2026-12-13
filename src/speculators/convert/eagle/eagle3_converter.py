@@ -122,6 +122,9 @@ class Eagle3Converter:
         )
         verifier_config = self._create_verifier_config(base_model)
 
+        if eagle_aux_hidden_state_layer_ids is None:
+            eagle_aux_hidden_state_layer_ids = self._source_aux_layer_ids(eagle_config)
+
         proposal_config = GreedyTokenProposalConfig(
             proposal_type="greedy",
             speculative_tokens=3,
@@ -145,6 +148,26 @@ class Eagle3Converter:
             target_hidden_size=eagle_config.get("target_hidden_size"),
             eagle_aux_hidden_state_layer_ids=eagle_aux_hidden_state_layer_ids,
         )
+
+    @staticmethod
+    def _source_aux_layer_ids(eagle_config: dict) -> list[int] | None:
+        """Read the auxiliary hidden-state layer ids the checkpoint was trained on.
+
+        SpecForge and ModelOpt checkpoints store them in a nested ``eagle_config``
+        block; some trainers write them at the top level. Without them the
+        converted config falls back to the default ``[2, L // 2, L - 3]`` layers,
+        so the drafter would be fed hidden states from the wrong verifier layers.
+        """
+        nested = eagle_config.get("eagle_config")
+        for source in (eagle_config, nested if isinstance(nested, dict) else {}):
+            layer_ids = source.get("eagle_aux_hidden_state_layer_ids")
+            if layer_ids:
+                logger.info(
+                    f"Using eagle_aux_hidden_state_layer_ids from the checkpoint "
+                    f"config: {list(layer_ids)}"
+                )
+                return [int(layer_id) for layer_id in layer_ids]
+        return None
 
     def _create_transformer_config_from_eagle(
         self, eagle_config: dict, base_model: str
