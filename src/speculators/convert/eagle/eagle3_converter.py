@@ -22,6 +22,7 @@ from speculators.convert.utils import (
 )
 from speculators.models.eagle3 import Eagle3SpeculatorConfig
 from speculators.proposals.greedy import GreedyTokenProposalConfig
+from speculators.utils.loading import load_model_layers
 
 
 class Eagle3Converter:
@@ -62,6 +63,8 @@ class Eagle3Converter:
                 f"{eagle_config['target_vocab_size']}"
             )
             reduce_vocab_size = True
+            if eagle_config.get("draft_vocab_size") is None:
+                eagle_config["draft_vocab_size"] = int(weights["t2d"].sum().item())
         else:
             # fall back to target model config - search for vocab_size at any level
             target_config_dict, _ = PretrainedConfig.get_config_dict(base_model)
@@ -74,6 +77,18 @@ class Eagle3Converter:
             logger.debug(
                 f"Using target_vocab_size from config: "
                 f"{eagle_config['target_vocab_size']}"
+            )
+            # Without a t2d mapping the draft predicts over the full target
+            # vocabulary. ModelOpt checkpoints say so with draft_vocab_size: null
+            # and ship no lm_head (vLLM shares the verifier's).
+            if "lm_head.weight" in weights:
+                eagle_config["draft_vocab_size"] = weights["lm_head.weight"].shape[0]
+            else:
+                eagle_config["draft_vocab_size"] = vocab_size
+
+        if "lm_head.weight" not in weights:
+            weights["lm_head.weight"] = self._load_verifier_lm_head(
+                base_model, weights.get("t2d")
             )
 
         config = self._build_eagle3_speculator_config(
@@ -99,6 +114,30 @@ class Eagle3Converter:
 
         if validate:
             self._validate_converted_checkpoint(saved_path, base_model)
+
+    @staticmethod
+    def _load_verifier_lm_head(
+        base_model: str, t2d: torch.Tensor | None
+    ) -> torch.Tensor:
+        """Take the drafter's lm_head from the verifier.
+
+        Used for checkpoints that share the verifier's output head instead of
+        storing one, so the converted checkpoint does not end up with the
+        randomly initialized head of the conversion model.
+        """
+        logger.info(
+            "Checkpoint has no lm_head.weight; using the verifier's lm_head "
+            f"from {base_model}"
+        )
+        verifier_weights = load_model_layers(
+            ["lm_head.weight", "embed_tokens.weight"], base_model
+        )
+        lm_head = verifier_weights.get("lm_head.weight")
+        if lm_head is None:  # tied word embeddings
+            lm_head = verifier_weights["embed_tokens.weight"]
+        if t2d is not None:
+            lm_head = lm_head[t2d.to(device=lm_head.device, dtype=torch.bool)]
+        return lm_head.detach().clone()
 
     def _create_verifier_config(self, base_model: str) -> VerifierConfig:
         config_dict, _ = PretrainedConfig.get_config_dict(base_model)
