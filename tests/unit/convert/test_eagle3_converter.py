@@ -369,6 +369,8 @@ def tiny_verifier(tmp_path):
         ([1, 3, 5], [2, 4, 6]),
         # Ids that already reach the final boundary are kept as-is.
         ([2, 4, 8], [2, 4, 8]),
+        # Stream indexing with the embedding tap: max(ids) == num_layers, no +1.
+        pytest.param([0, 4, 8], [0, 4, 8], id="stream-indexing"),
     ],
 )
 def test_convert_keeps_checkpoint_aux_layer_ids(
@@ -413,3 +415,36 @@ def test_convert_explicit_aux_layer_ids_override_checkpoint(tmp_path, tiny_verif
     )
 
     assert load_checkpoint_config(out)["eagle_aux_hidden_state_layer_ids"] == [0, 2, 6]
+
+
+@pytest.mark.sanity
+@pytest.mark.parametrize(
+    ("source_ids", "explicit_ids"),
+    [
+        # [1, 3, 9] becomes [2, 4, 10], past the 8-layer verifier.
+        pytest.param([1, 3, 9], None, id="checkpoint"),
+        pytest.param([1, 3, 5], [0, 2, 9], id="explicit"),
+    ],
+)
+def test_convert_rejects_out_of_range_aux_layer_ids(
+    tmp_path, tiny_verifier, source_ids, explicit_ids
+):
+    src = tmp_path / "eagle3"
+    out = tmp_path / "converted"
+    _write_tiny_eagle3_checkpoint(
+        src,
+        {
+            "draft_vocab_size": 64,
+            "eagle_config": {"eagle_aux_hidden_state_layer_ids": source_ids},
+        },
+    )
+
+    with pytest.raises(ValueError, match=r"within \[0, 8\]"):
+        Eagle3Converter().convert(
+            src,
+            out,
+            base_model=str(tiny_verifier),
+            validate=False,
+            eagle_aux_hidden_state_layer_ids=explicit_ids,
+        )
+    assert not out.exists()

@@ -126,6 +126,8 @@ class Eagle3Converter:
             eagle_aux_hidden_state_layer_ids = self._source_aux_layer_ids(
                 eagle_config, base_model
             )
+        if eagle_aux_hidden_state_layer_ids is not None:
+            self._check_aux_layer_ids(eagle_aux_hidden_state_layer_ids, base_model)
 
         proposal_config = GreedyTokenProposalConfig(
             proposal_type="greedy",
@@ -173,9 +175,7 @@ class Eagle3Converter:
             return None
         layer_ids = [int(layer_id) for layer_id in layer_ids]
 
-        verifier_config_dict, _ = PretrainedConfig.get_config_dict(base_model)
-        text_config = verifier_config_dict.get("text_config") or verifier_config_dict
-        num_layers = text_config.get("num_hidden_layers")
+        num_layers = Eagle3Converter._verifier_num_layers(base_model)
         if num_layers is not None and max(layer_ids) == num_layers:
             converted = layer_ids
         else:
@@ -185,6 +185,37 @@ class Eagle3Converter:
             f"the checkpoint as eagle_aux_hidden_state_layer_ids={converted}"
         )
         return converted
+
+    @staticmethod
+    def _verifier_num_layers(base_model: str) -> int | None:
+        verifier_config_dict, _ = PretrainedConfig.get_config_dict(base_model)
+        text_config = verifier_config_dict.get("text_config") or verifier_config_dict
+        # Looped Transformers configs expose logical depth separately.
+        return text_config.get("total_num_hidden_layers") or text_config.get(
+            "num_hidden_layers"
+        )
+
+    @staticmethod
+    def _check_aux_layer_ids(layer_ids: list[int], base_model: str) -> None:
+        """Fail on aux layer ids that do not fit the verifier.
+
+        Id ``num_hidden_layers`` (the final hidden state) is valid. A bad value
+        would otherwise be written to the converted config unchecked.
+        """
+        num_layers = Eagle3Converter._verifier_num_layers(base_model)
+        if num_layers is None:
+            return
+        if (
+            not layer_ids
+            or min(layer_ids) < 0
+            or max(layer_ids) > num_layers
+            or len(set(layer_ids)) != len(layer_ids)
+        ):
+            raise ValueError(
+                f"eagle_aux_hidden_state_layer_ids must be distinct and within "
+                f"[0, {num_layers}] for verifier {base_model} with {num_layers} "
+                f"layers, got {layer_ids}"
+            )
 
     def _create_transformer_config_from_eagle(
         self, eagle_config: dict, base_model: str
