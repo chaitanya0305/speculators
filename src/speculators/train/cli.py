@@ -744,6 +744,19 @@ def main(cfg: TrainConfig):  # noqa: C901
 
     # Get target layer IDs from the model (resolved at model level)
     num_target_layers = len(draft_model.target_layer_ids)  # type: ignore[arg-type]
+    verifier_text_config = get_verifier_config(
+        args.verifier_name_or_path, trust_remote_code=args.trust_remote_code
+    )
+    # The final hidden state's id is the capture depth; looped Transformers
+    # expose it as total_num_hidden_layers. MTP reports num_hidden_layers.
+    final_layer_ids = {
+        verifier_text_config.num_hidden_layers,
+        getattr(verifier_text_config, "total_num_hidden_layers", None)
+        or verifier_text_config.num_hidden_layers,
+    }
+    targets_include_final_layer = bool(
+        final_layer_ids.intersection(draft_model.target_layer_ids)  # type: ignore[arg-type]
+    )
 
     if args.speculator_type == "mtp":
         args.num_speculative_steps = draft_model.config.num_speculative_steps
@@ -803,6 +816,7 @@ def main(cfg: TrainConfig):  # noqa: C901
         max_consecutive_generation_failures=args.max_consecutive_generation_failures,
         hidden_size=hidden_size,
         num_target_layers=num_target_layers,
+        targets_include_final_layer=targets_include_final_layer,
         num_workers=args.num_workers,
         prefetch_factor=args.prefetch_factor,
         max_transfer_workers=args.max_transfer_workers,

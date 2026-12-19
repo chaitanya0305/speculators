@@ -108,8 +108,12 @@ class SpeculatorsDataset(Dataset):
         hidden_states_dtype=torch.bfloat16,
         num_target_layers: int = 3,
         preprocess: Callable[[BatchType], BatchType] | None = None,
+        targets_include_final_layer: bool | None = None,
     ):
         self.max_len = max_len
+        # Whether the draft's target layer ids end at the verifier's final layer.
+        # None skips the check (callers that cannot resolve the capture depth).
+        self.targets_include_final_layer = targets_include_final_layer
         self.hidden_size = hidden_size
         self.num_target_layers = num_target_layers
         self.preprocess = preprocess
@@ -168,6 +172,19 @@ class SpeculatorsDataset(Dataset):
         # before this change can start failing.
         num_payload_layers = loaded_hs["hidden_states"].shape[1]
         if num_payload_layers == self.num_target_layers:
+            if self.targets_include_final_layer is False:
+                # Without the final layer in the capture list the trailing
+                # entry is an intermediate layer, and using it as
+                # verifier_last_hidden_states would distill against the wrong
+                # teacher distribution.
+                raise ValueError(
+                    f"Hidden-state payload has {num_payload_layers} layers, as "
+                    "many as the draft's target layers, but the target layer "
+                    "ids do not include the verifier's final layer, so the "
+                    "payload carries no final hidden state to build training "
+                    "targets from. Regenerate the hidden states with the final "
+                    "layer captured (launch_vllm.py --include-last-layer)."
+                )
             hs_features = loaded_hs["hidden_states"]
         else:
             hs_features = loaded_hs["hidden_states"][:, :-1]

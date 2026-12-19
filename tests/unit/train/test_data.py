@@ -313,6 +313,7 @@ def _make_generation_dataset(
         hidden_states=source,
         hidden_size=4,
         num_target_layers=kwargs.pop("num_target_layers", 1),
+        targets_include_final_layer=kwargs.pop("targets_include_final_layer", None),
     )
     source.client = _QueuedAsyncOpenAI(handles)  # type: ignore[assignment]
     return dataset
@@ -662,3 +663,62 @@ def test_getitems_keeps_valid_samples_when_one_generation_fails(tmp_path):
     client = source.client
     assert isinstance(client, _QueuedAsyncOpenAI)
     assert client.requests == [[1, 2, 3], [1, 2, 3]]
+
+
+def test_payload_without_final_layer_is_not_used_as_verifier_targets(tmp_path):
+    # Capture list [2, 16, 29] on a 36-layer verifier with --no-include-last-layer:
+    # the trailing entry is layer 29, not the final hidden state.
+    num_target_layers = 3
+    sample = _generated_sample(num_target_layers)
+    arrow_ds = _make_generation_dataset(
+        tmp_path,
+        _SequenceTransfer([sample]),
+        num_target_layers=num_target_layers,
+        targets_include_final_layer=False,
+        handles=["handle-0"],
+    )
+
+    with pytest.raises(ValueError, match="final layer"):
+        arrow_ds[0]
+
+
+def test_payload_ending_at_final_layer_still_feeds_all_entries(tmp_path):
+    num_target_layers = 3
+    sample = _generated_sample(num_target_layers)
+    arrow_ds = _make_generation_dataset(
+        tmp_path,
+        _SequenceTransfer([sample]),
+        num_target_layers=num_target_layers,
+        targets_include_final_layer=True,
+        handles=["handle-0"],
+    )
+
+    item = arrow_ds[0]
+
+    assert isinstance(item, dict)
+    assert torch.equal(item["hidden_states"], sample["hidden_states"].flatten(1))
+    assert torch.equal(
+        item["verifier_last_hidden_states"], sample["hidden_states"][:, -1]
+    )
+
+
+def test_payload_one_past_targets_without_final_layer_drops_trailing(tmp_path):
+    num_target_layers = 3
+    sample = _generated_sample(num_target_layers + 1)
+    arrow_ds = _make_generation_dataset(
+        tmp_path,
+        _SequenceTransfer([sample]),
+        num_target_layers=num_target_layers,
+        targets_include_final_layer=False,
+        handles=["handle-0"],
+    )
+
+    item = arrow_ds[0]
+
+    assert isinstance(item, dict)
+    assert torch.equal(
+        item["hidden_states"], sample["hidden_states"][:, :-1].flatten(1)
+    )
+    assert torch.equal(
+        item["verifier_last_hidden_states"], sample["hidden_states"][:, -1]
+    )

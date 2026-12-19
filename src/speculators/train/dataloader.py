@@ -126,6 +126,7 @@ def create_train_val_loaders(
     max_train_batches: int | None = None,
     seed: int = 0,
     max_transfer_workers: int = 1,
+    targets_include_final_layer: bool | None = None,
 ) -> tuple[DataLoader, DataLoader]:
     """Create training and validation DataLoaders.
 
@@ -184,6 +185,7 @@ def create_train_val_loaders(
         hidden_states_dtype=hidden_states_dtype,
         num_target_layers=num_target_layers,
         preprocess=preprocess,
+        targets_include_final_layer=targets_include_final_layer,
     )
     val_dataset = SpeculatorsDataset(
         records=val_records,
@@ -193,6 +195,7 @@ def create_train_val_loaders(
         hidden_states_dtype=hidden_states_dtype,
         num_target_layers=num_target_layers,
         preprocess=preprocess,
+        targets_include_final_layer=targets_include_final_layer,
     )
 
     # FileTransfer workers load hidden states to CPU only.
